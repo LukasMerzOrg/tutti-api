@@ -110,48 +110,101 @@ export async function runLoginFlow(opts: {
   jar.storeFromResponse(res);
   const loginUrl = new URL(locationOf(res), base); // /u/login?state=<blob>
 
-  // 2. GET the hosted login page (contains the captcha + form state).
-  res = await fetch(loginUrl.toString(), {
-    method: "GET",
-    redirect: "manual",
-    headers: htmlHeaders({ Referer: "android-app://ch.tutti/" }),
-  });
-  jar.storeFromResponse(res);
-  const html = await res.text();
+  // 2. GET the hosted login page. Auth0 serves either the classic one-page form
+  //    (/u/login: username + password + captcha) or identifier-first
+  //    (/u/login/identifier: username [+ captcha], then /u/login/password).
+  const getPage = async (url: URL, referer: string): Promise<string> => {
+    const r = await fetch(url.toString(), {
+      method: "GET",
+      redirect: "manual",
+      headers: htmlHeaders({ Referer: referer }),
+    });
+    jar.storeFromResponse(r);
+    const body = await r.text();
+    assertLoginPage(r, body, url);
+    return body;
+  };
+  const postForm = async (
+    url: URL,
+    fields: Record<string, string>,
+  ): Promise<Response> => {
+    const r = await fetch(url.toString(), {
+      method: "POST",
+      redirect: "manual",
+      headers: htmlHeaders({
+        "Content-Type": "application/x-www-form-urlencoded",
+        Origin: base,
+        Referer: url.toString(),
+      }),
+      body: new URLSearchParams(fields).toString(),
+    });
+    jar.storeFromResponse(r);
+    return r;
+  };
+  // Solve the page's captcha, if it has one.
+  const captchaFields = async (
+    html: string,
+  ): Promise<Record<string, string>> => {
+    const img = findCaptcha(html);
+    return img ? { captcha: await captcha.solve(parseDataUri(img)) } : {};
+  };
 
-  const imgMatch = /<img[^>]*alt="captcha"[^>]*src="(data:[^"]+)"/i.exec(html);
-  if (!imgMatch) {
-    throw new TuttiAuthError(
-      "no captcha image found on the login page (layout may have changed)",
-    );
-  }
-  const formState =
-    /name="state"[^>]*value="([^"]*)"/i.exec(html)?.[1] ??
-    /value="([^"]*)"[^>]*name="state"/i.exec(html)?.[1] ??
-    loginUrl.searchParams.get("state") ??
-    "";
+  let html = await getPage(loginUrl, "android-app://ch.tutti/");
+  let afterLogin: URL;
 
-  // 3. Solve the captcha via the (swappable) provider.
-  const captchaSolution = await captcha.solve(parseDataUri(imgMatch[1]));
-
-  // 4. POST credentials + captcha.
-  res = await fetch(loginUrl.toString(), {
-    method: "POST",
-    redirect: "manual",
-    headers: htmlHeaders({
-      "Content-Type": "application/x-www-form-urlencoded",
-      Origin: base,
-      Referer: loginUrl.toString(),
-    }),
-    body: new URLSearchParams({
-      state: formState,
+  if (loginUrl.pathname.endsWith("/identifier")) {
+    // 3a. Identifier step: username (+ captcha).
+    res = await postForm(loginUrl, {
+      state: formStateOf(html, loginUrl),
+      username: credentials.username,
+      "js-available": "true",
+      "webauthn-available": "false",
+      "is-brave": "false",
+      "webauthn-platform-available": "false",
+      action: "default",
+      ...(await captchaFields(html)),
+    });
+    if (!res.headers.get("location")) {
+      throw new TuttiAuthError(
+        `login rejected at the username step (HTTP ${res.status})${pageError(await res.text())}`,
+      );
+    }
+    const passwordUrl = new URL(locationOf(res), base);
+    if (passwordUrl.pathname.includes("/authorize/resume")) {
+      afterLogin = passwordUrl;
+    } else {
+      // 3b. Password step (+ captcha, if this page has one).
+      html = await getPage(passwordUrl, loginUrl.toString());
+      res = await postForm(passwordUrl, {
+        state: formStateOf(html, passwordUrl),
+        username: credentials.username,
+        password: credentials.password,
+        action: "default",
+        ...(await captchaFields(html)),
+      });
+      if (!res.headers.get("location")) {
+        throw new TuttiAuthError(
+          `login rejected at the password step (HTTP ${res.status})${pageError(await res.text())}`,
+        );
+      }
+      afterLogin = new URL(locationOf(res), base);
+    }
+  } else {
+    // 3+4. Classic page: credentials + captcha in one form.
+    res = await postForm(loginUrl, {
+      state: formStateOf(html, loginUrl),
       username: credentials.username,
       password: credentials.password,
-      captcha: captchaSolution,
-    }).toString(),
-  });
-  jar.storeFromResponse(res);
-  const afterLogin = new URL(locationOf(res), base);
+      ...(await captchaFields(html)),
+    });
+    if (!res.headers.get("location")) {
+      throw new TuttiAuthError(
+        `login rejected (HTTP ${res.status})${pageError(await res.text())}`,
+      );
+    }
+    afterLogin = new URL(locationOf(res), base);
+  }
+
   if (!afterLogin.pathname.includes("/authorize/resume")) {
     throw new TuttiAuthError(
       `login rejected (wrong credentials or captcha). Redirected to ${afterLogin.pathname}`,
@@ -162,7 +215,7 @@ export async function runLoginFlow(opts: {
   res = await fetch(afterLogin.toString(), {
     method: "GET",
     redirect: "manual",
-    headers: htmlHeaders({ Referer: loginUrl.toString() }),
+    headers: htmlHeaders({ Referer: base }),
   });
   jar.storeFromResponse(res);
   const callback = new URL(locationOf(res)); // ch.tutti://...callback?code=...&state=...
@@ -211,4 +264,50 @@ export async function runLoginFlow(opts: {
     expiresIn: token.expires_in,
     scope: token.scope,
   };
+}
+
+/** The captcha image (data: URI) on an Auth0 login page, if any. */
+export function findCaptcha(html: string): string | undefined {
+  return (
+    /<img[^>]*alt="captcha"[^>]*src="(data:[^"]+)"/i.exec(html)?.[1] ??
+    /<img[^>]*src="(data:[^"]+)"[^>]*alt="captcha"/i.exec(html)?.[1]
+  );
+}
+
+function formStateOf(html: string, url: URL): string {
+  return (
+    /name="state"[^>]*value="([^"]*)"/i.exec(html)?.[1] ??
+    /value="([^"]*)"[^>]*name="state"/i.exec(html)?.[1] ??
+    url.searchParams.get("state") ??
+    ""
+  );
+}
+
+/** Auth0's inline error text (wrong password, wrong captcha, ...), if shown. */
+function pageError(html: string): string {
+  const m =
+    /id="error-element-[^"]*"[^>]*>\s*([^<]+?)\s*</i.exec(html) ??
+    /class="[^"]*ulp-input-error-message[^"]*"[^>]*>\s*([^<]+?)\s*</i.exec(
+      html,
+    );
+  return m ? `: ${m[1]}` : "";
+}
+
+/** Fail with a clear message when we didn't get a login form (Cloudflare, errors). */
+function assertLoginPage(res: Response, html: string, url: URL): void {
+  if (
+    res.headers.get("cf-mitigated") === "challenge" ||
+    /<title>[^<]*security check/i.test(html)
+  ) {
+    throw new TuttiAuthError(
+      "auth.tutti.ch answered with a Cloudflare security check instead of the login page " +
+        "(this happens from datacenter/VPN IPs or after many attempts). " +
+        "Try again later from your home connection, or use a session token instead (useToken).",
+    );
+  }
+  if (res.status !== 200 || !/<form/i.test(html)) {
+    throw new TuttiAuthError(
+      `unexpected login page ${url.pathname} (HTTP ${res.status}); the login flow may have changed`,
+    );
+  }
 }
