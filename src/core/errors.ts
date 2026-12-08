@@ -42,3 +42,14 @@ export class TuttiValidationError extends TuttiError {}
 
 /** A step in the Auth0/login flow failed (bad credentials, captcha, redirect). */
 export class TuttiAuthError extends TuttiError {}
+
+/** tutti's form validation rejected a new listing (`/item/validate`). */
+export class TuttiListingValidationError extends TuttiError {
+  constructor(
+    readonly fields: { name: string; label: string; message: string }[],
+  ) {
+    super(
+      `Listing invalid: ${fields.map((f) => `${f.name} (${f.label}): ${f.message}`).join("; ")}`,
+    );
+  }
+}

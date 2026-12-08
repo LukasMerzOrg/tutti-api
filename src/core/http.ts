@@ -16,7 +16,7 @@ export type FetchLike = (
   init?: {
     method?: string;
     headers?: Record<string, string>;
-    body?: string;
+    body?: string | FormData;
     signal?: AbortSignal;
   },
 ) => Promise<FetchResponse>;
@@ -76,8 +76,11 @@ export class HttpClient {
       ...session.buildHeaders(),
       ...init.headers,
     };
-    let body: string | undefined;
-    if (typeof init.body === "string") {
+    let body: string | FormData | undefined;
+    if (typeof FormData !== "undefined" && init.body instanceof FormData) {
+      // Multipart upload; fetch sets Content-Type with the boundary itself.
+      body = init.body;
+    } else if (typeof init.body === "string") {
       // Pre-encoded body (e.g. form-urlencoded); caller sets Content-Type.
       body = init.body;
     } else if (init.body !== undefined) {

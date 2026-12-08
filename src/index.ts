@@ -32,6 +32,7 @@ export {
   TuttiError,
   TuttiGraphQLError,
   TuttiHttpError,
+  TuttiListingValidationError,
   TuttiNetworkError,
   TuttiValidationError,
 } from "./core/errors";

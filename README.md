@@ -132,6 +132,23 @@ await client.messaging.markRead(convId, offset);
 await client.messaging.reply({ itemId, name, email, body }); // start a chat from a listing
 ```
 
+### Create a listing (requires login)
+
+```ts
+const { form } = await client.listings.form({ listingType: "toys" }); // category fields + options
+const img = await client.listings.uploadImage(await readFile("photo.jpg"));
+const id = await client.listings.create({
+  category: "toys",
+  title: "EXIT – Die Akademie der Zauberkünste",
+  description: "Neu und unbespielt",
+  price: 10,
+  postalCode: "5706",
+  condition: "used", // field:itemCondition
+  shippingAvailable: true, // field:shippingAvailable
+  images: [img],
+}); // validates first; throws TuttiListingValidationError, otherwise goes live
+```
+
 ## Demos
 
 Store a session once; every demo loads it from `./.tutti-sessions` (gitignored):

@@ -173,3 +173,59 @@ export interface Conversation {
   blockList?: { blocked: boolean; blockedBy: boolean };
   [key: string]: unknown;
 }
+
+// ---------------------------------------------------------------------------
+// Listing creation (REST: /item/validate, /item/imageUpload, /item/save)
+// ---------------------------------------------------------------------------
+
+/** Raw value map sent to /item/validate and /item/save. Category-specific
+ *  attributes use the `field:<name>` keys returned by the form. */
+export type ListingFormValues = Record<
+  string,
+  string | number | boolean | string[] | undefined
+>;
+
+/** One field of the dynamic insertion form. Fields depend on the category. */
+export interface ListingFormField {
+  name: string; // e.g. "subject", "price", "field:itemCondition"
+  label: string;
+  objectType: string; // "text" | "select" | "price" | "images" | "category" | ...
+  mandatory?: boolean;
+  readOnly?: boolean;
+  revalidate?: boolean; // changing it changes the form (e.g. listingType)
+  defaultValue?: unknown;
+  minLength?: number;
+  maxLength?: number;
+  maxImages?: number;
+  multiline?: boolean;
+  unit?: string;
+  isSearchable?: boolean;
+  options?: { label: string; value: string }[];
+  /** Present when the submitted value is missing/invalid. */
+  error?: { message: string };
+  info?: { content?: string; iconURL?: string };
+}
+
+export interface ListingForm {
+  form: ListingFormField[];
+}
+
+/** Friendly input for {@link ListingsResource.create}. */
+export interface NewListing {
+  /** Category id, e.g. "toys" (the form's `listingType`). */
+  category: string;
+  title: string; // 2–60 chars
+  description: string; // 2–4000 chars
+  price: number; // CHF
+  postalCode: string;
+  /** Filenames returned by {@link ListingsResource.uploadImage}. */
+  images?: string[];
+  /** "new" | "used" | "defective" -> field:itemCondition */
+  condition?: string;
+  /** -> field:shippingAvailable */
+  shippingAvailable?: boolean;
+  /** Other category-specific fields, keyed without the "field:" prefix. */
+  fields?: Record<string, string>;
+  /** Raw overrides merged last (escape hatch). */
+  extra?: ListingFormValues;
+}

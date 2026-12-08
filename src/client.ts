@@ -68,7 +68,7 @@ export class TuttiClient {
 
     const oauth: OAuthConfig = { ...DEFAULT_OAUTH, ...options.oauth };
 
-    this.listings = new ListingsResource(this.transport);
+    this.listings = new ListingsResource(this.transport, http, this.session);
     this.localities = new LocalitiesResource(this.transport);
     this.account = new AccountResource(http, this.session, fetchImpl, oauth);
     this.messaging = new MessagingResource(http);
