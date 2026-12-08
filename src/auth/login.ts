@@ -87,20 +87,7 @@ export async function runLoginFlow(opts: {
   const pkce = await generatePkce();
   const state = randomString(32);
   const nonce = randomString(32);
-  const authorizeUrl = new URL("/authorize", base);
-  authorizeUrl.search = new URLSearchParams({
-    audience: config.audience,
-    scope: config.scope,
-    response_type: "code",
-    code_challenge: pkce.challenge,
-    code_challenge_method: "S256",
-    client_id: config.clientId,
-    redirect_uri: config.redirectUri,
-    state,
-    nonce,
-    auth0Client: AUTH0_CLIENT,
-    ...(config.uiLocales ? { ui_locales: config.uiLocales } : {}),
-  }).toString();
+  const authorizeUrl = buildAuthorizeUrl(config, pkce.challenge, state, nonce);
 
   let res = await fetch(authorizeUrl.toString(), {
     method: "GET",
@@ -229,41 +216,7 @@ export async function runLoginFlow(opts: {
   }
 
   // 6. Exchange the code for tokens (PKCE verifier).
-  const tokenRes = await fetch(new URL("/oauth/token", base).toString(), {
-    method: "POST",
-    headers: {
-      "User-Agent": "okhttp/5.1.0",
-      "Auth0-Client": AUTH0_CLIENT,
-      "Content-Type": "application/json; charset=utf-8",
-      Accept: "application/json",
-    },
-    body: JSON.stringify({
-      client_id: config.clientId,
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: config.redirectUri,
-      code_verifier: pkce.verifier,
-    }),
-  });
-  if (!tokenRes.ok) {
-    throw new TuttiAuthError(
-      `token exchange failed: HTTP ${tokenRes.status} ${await tokenRes.text()}`,
-    );
-  }
-  const token = (await tokenRes.json()) as {
-    access_token: string;
-    id_token?: string;
-    token_type: string;
-    expires_in: number;
-    scope?: string;
-  };
-  return {
-    accessToken: token.access_token,
-    idToken: token.id_token,
-    tokenType: token.token_type,
-    expiresIn: token.expires_in,
-    scope: token.scope,
-  };
+  return exchangeCode(config, fetch, code, pkce.verifier);
 }
 
 /** The captcha image (data: URI) on an Auth0 login page, if any. */
@@ -310,4 +263,129 @@ function assertLoginPage(res: Response, html: string, url: URL): void {
       `unexpected login page ${url.pathname} (HTTP ${res.status}); the login flow may have changed`,
     );
   }
+}
+
+function buildAuthorizeUrl(
+  config: OAuthConfig,
+  challenge: string,
+  state: string,
+  nonce: string,
+): URL {
+  const url = new URL("/authorize", config.authBaseURL);
+  url.search = new URLSearchParams({
+    audience: config.audience,
+    scope: config.scope,
+    response_type: "code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    client_id: config.clientId,
+    redirect_uri: config.redirectUri,
+    state,
+    nonce,
+    auth0Client: AUTH0_CLIENT,
+    ...(config.uiLocales ? { ui_locales: config.uiLocales } : {}),
+  }).toString();
+  return url;
+}
+
+/** Exchange an authorization code for tokens at Auth0's /oauth/token (as the app does). */
+async function exchangeCode(
+  config: OAuthConfig,
+  fetch: RawFetch,
+  code: string,
+  verifier: string,
+): Promise<OAuthTokens> {
+  const tokenRes = await fetch(
+    new URL("/oauth/token", config.authBaseURL).toString(),
+    {
+      method: "POST",
+      headers: {
+        "User-Agent": "okhttp/5.1.0",
+        "Auth0-Client": AUTH0_CLIENT,
+        "Content-Type": "application/json; charset=utf-8",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        client_id: config.clientId,
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: config.redirectUri,
+        code_verifier: verifier,
+      }),
+    },
+  );
+  const text = await tokenRes.text();
+  if (!tokenRes.ok) {
+    if (tokenRes.headers.get("cf-mitigated") || /<html/i.test(text))
+      throw new TuttiAuthError(
+        `token exchange blocked by Cloudflare (HTTP ${tokenRes.status}); try from another network`,
+      );
+    throw new TuttiAuthError(
+      `token exchange failed: HTTP ${tokenRes.status} ${text.slice(0, 300)}`,
+    );
+  }
+  const token = JSON.parse(text) as {
+    access_token: string;
+    id_token?: string;
+    token_type: string;
+    expires_in: number;
+    scope?: string;
+  };
+  return {
+    accessToken: token.access_token,
+    idToken: token.id_token,
+    tokenType: token.token_type,
+    expiresIn: token.expires_in,
+    scope: token.scope,
+  };
+}
+
+/** A login you finish in a real browser (for when Cloudflare blocks the scripted login). */
+export interface BrowserLogin {
+  /** Open this in a browser and log in. */
+  url: string;
+  /**
+   * Pass the `ch.tutti://…/callback?code=…&state=…` address the browser ended on
+   * (or just the code). Returns the OAuth tokens.
+   */
+  finish(callback: string): Promise<OAuthTokens>;
+}
+
+/**
+ * Start an authorization-code + PKCE login whose interactive part (login page,
+ * captcha, Cloudflare check) happens in the user's browser. The browser ends on
+ * the app's `ch.tutti://` callback, which it can't open; the user copies that
+ * address back and {@link BrowserLogin.finish} exchanges the code.
+ */
+export async function startBrowserLogin(opts: {
+  config: OAuthConfig;
+  fetch: RawFetch;
+}): Promise<BrowserLogin> {
+  const pkce = await generatePkce();
+  const state = randomString(32);
+  const url = buildAuthorizeUrl(
+    opts.config,
+    pkce.challenge,
+    state,
+    randomString(32),
+  );
+  return {
+    url: url.toString(),
+    finish: async (callback: string) => {
+      const input = callback.trim().replace(/^["']|["']$/g, "");
+      let code = input;
+      if (/[?&]code=/.test(input)) {
+        const params = new URLSearchParams(input.slice(input.indexOf("?") + 1));
+        code = params.get("code") ?? "";
+        const returned = params.get("state");
+        if (returned && returned !== state)
+          throw new TuttiAuthError(
+            "state mismatch: that callback belongs to a different login attempt. Start again and use the new link.",
+          );
+      }
+      if (!code)
+        throw new TuttiAuthError("no authorization code in the pasted text");
+      return exchangeCode(opts.config, opts.fetch, code, pkce.verifier);
+    },
+  };
 }

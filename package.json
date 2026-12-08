@@ -35,7 +35,8 @@
     "demo:login:llm": "tsx demo-login-llm.ts",
     "demo:messages": "tsx demo-messages.ts",
     "demo:create": "tsx demo-create.ts",
-    "prepare": "tsup"
+    "prepare": "tsup",
+    "demo:login:browser": "tsx demo-login-browser.ts"
   },
   "keywords": [
     "tutti",

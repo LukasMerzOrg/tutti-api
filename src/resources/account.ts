@@ -5,6 +5,7 @@ import {
   type OAuthTokens,
   type RawFetch,
   runLoginFlow,
+  startBrowserLogin,
 } from "../auth/login";
 import type { HttpClient } from "../core/http";
 import type { Session } from "../session/session";
@@ -66,6 +67,26 @@ export class AccountResource {
       options.captcha ?? new ManualCaptchaProvider(),
     );
     return this.authenticateJWT(tokens.accessToken);
+  }
+
+  /**
+   * Log in through a real browser (for when Cloudflare blocks {@link login}).
+   * Open `url`, log in, then pass the `ch.tutti://…callback?code=…` address the
+   * browser ended on to `finish`, which stores the tutti session.
+   */
+  async startBrowserLogin(): Promise<{
+    url: string;
+    finish(callback: string): Promise<AuthenticatedAccount>;
+  }> {
+    const flow = await startBrowserLogin({
+      config: this.oauth,
+      fetch: this.rawFetch,
+    });
+    return {
+      url: flow.url,
+      finish: async (callback) =>
+        this.authenticateJWT((await flow.finish(callback)).accessToken),
+    };
   }
 
   /** Run only the OAuth/Auth0 portion, returning raw tokens (no API exchange). */
